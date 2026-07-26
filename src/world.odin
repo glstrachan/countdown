@@ -136,14 +136,24 @@ init_world :: proc(template: WorldTemplate) -> World {
 
                 entity.shape_id = b2.CreateCircleShape(entity.body_id, shape_def, circle);
             }
-            case RectPlatform: {
-                body_def.type = b2.BodyType.staticBody;
+            case Shape: {
+                body_def.type = (variant.is_dynamic) ? b2.BodyType.dynamicBody : b2.BodyType.staticBody;
                 body_def.position = entity.start_position;
                 entity.body_id = b2.CreateBody(world_id, body_def);
 
-                box_shape := b2.MakeBox(variant.size[0] * 0.5, variant.size[1] * 0.5);
+                switch shape in variant.data {
+                    case Rectangle: {
+                        box_shape := b2.MakeBox(shape.size[0] * 0.5, shape.size[1] * 0.5);
+                        entity.shape_id = b2.CreatePolygonShape(entity.body_id, shape_def, box_shape);
+                    }
+                    case Circle: {
+                        circle := b2.Circle {
+                            radius = shape.radius
+                        };
 
-                entity.shape_id = b2.CreatePolygonShape(entity.body_id, shape_def, box_shape);
+                        entity.shape_id = b2.CreateCircleShape(entity.body_id, shape_def, circle);
+                    }
+                }
             }
         }
 
@@ -171,7 +181,13 @@ world_to_screen_pos :: proc(state: ^GameState, world_pos: [2]f32) -> [2]f32 {
     return screen_pos;
 }
 
-draw_world :: proc(state: ^GameState) {
+SHADOW_LEVEL :: 0.8
+SHADOW_DIST :: 0.6
+SHADOW_ANGLE :: math.PI * 0.25 * 5 // in degrees
+
+// is_shadow: Whether the current draw world call is for the shadow pass or not
+// The shadow pass just draws a drop shadow
+draw_world :: proc(state: ^GameState, is_shadow: bool) {
     for entity in state.world.entities {
         if entity.is_deleted {
             continue; // Always ignore deleted entities
@@ -180,31 +196,56 @@ draw_world :: proc(state: ^GameState) {
         // Note: Raylib treats the top left corner as (0, 0)
         // However we want to treat the center of the screen as (0, 0)
         // this way when our camera is at (0, 0) it looks proper
-        
-        color_light := COLOR_MAP_LIGHT[entity.color];
-        color_dark := COLOR_MAP_DARK[entity.color];
+
+        color_light: raylib.Color;
+        color_dark: raylib.Color;
+
+        shadow_color := BACKGROUND_COLOR;
+        shadow_color.r = u8(f32(shadow_color.r) * SHADOW_LEVEL);
+        shadow_color.g = u8(f32(shadow_color.g) * SHADOW_LEVEL);
+        shadow_color.b = u8(f32(shadow_color.b) * SHADOW_LEVEL);
+
+        if is_shadow {
+            color_light = shadow_color;
+            color_dark = shadow_color;
+        }
+        else {
+            color_light = COLOR_MAP_LIGHT[entity.color];
+            color_dark = COLOR_MAP_DARK[entity.color];
+        }
 
         if !entity.is_active {
+            // Inactive entities dont get shadows
+            if is_shadow {
+                continue;
+            }
+
             // @TODO: Maybe change this so that we premultiply the color components instead of the alpha
             color_light.a = u8(math.round(f32(255 * INACTIVE_OPACITY)))
             color_dark.a = u8(math.round(f32(255 * INACTIVE_OPACITY)))
         }
 
+        entity_pos := b2.Body_GetPosition(entity.body_id);
+
+        if is_shadow {
+            entity_pos += {math.cos_f32(SHADOW_ANGLE), math.sin_f32(SHADOW_ANGLE)} * SHADOW_DIST;
+        }
+
         switch variant in entity.data {
             case Player: {
-                draw_pos := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id));
+                draw_pos := world_to_screen_pos(state, entity_pos);
                 raylib.DrawCircleV(draw_pos, PLAYER_RADIUS * PIXEL_PER_WORLD_UNIT, color_dark);
                 raylib.DrawCircleV(draw_pos, (PLAYER_RADIUS - OUTLINE_SIZE) * PIXEL_PER_WORLD_UNIT, color_light);
             }
             case Door: {
                 // Shape is composed of a rectangle + semi circle
                 // Rectangle takes up 2 units, semi circle take up 1 unit
-                rectangle_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-DOOR_WIDTH * 0.5, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
-                circle_center := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {0.0, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
-                inset_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-DOOR_WIDTH * 0.5 + OUTLINE_SIZE, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
-                crack_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-OUTLINE_SIZE * 0.5, DOOR_HEIGHT * 0.5});
-                handle_a_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-DOOR_HANDLE_WIDTH - OUTLINE_SIZE * 1.5, 0});
-                handle_b_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {OUTLINE_SIZE * 1.5, 0});
+                rectangle_top_left := world_to_screen_pos(state, entity_pos + {-DOOR_WIDTH * 0.5, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
+                circle_center := world_to_screen_pos(state, entity_pos + {0.0, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
+                inset_top_left := world_to_screen_pos(state, entity_pos + {-DOOR_WIDTH * 0.5 + OUTLINE_SIZE, DOOR_RECT_HEIGHT - (DOOR_HEIGHT / 2.0)});
+                crack_top_left := world_to_screen_pos(state, entity_pos + {-OUTLINE_SIZE * 0.5, DOOR_HEIGHT * 0.5});
+                handle_a_top_left := world_to_screen_pos(state, entity_pos + {-DOOR_HANDLE_WIDTH - OUTLINE_SIZE * 1.5, 0});
+                handle_b_top_left := world_to_screen_pos(state, entity_pos + {OUTLINE_SIZE * 1.5, 0});
 
                 // Base shape
                 raylib.DrawRectangleV(rectangle_top_left, {DOOR_WIDTH, DOOR_RECT_HEIGHT} * PIXEL_PER_WORLD_UNIT, color_dark);
@@ -219,8 +260,8 @@ draw_world :: proc(state: ^GameState) {
                 raylib.DrawRectangleV(handle_b_top_left, {DOOR_HANDLE_WIDTH, OUTLINE_SIZE} * PIXEL_PER_WORLD_UNIT, color_dark);
             }
             case Trigger: {
-                draw_pos := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id));
-                notch_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-TRIGGER_NOTCH_WIDTH * 0.5, TRIGGER_RADIUS + TRIGGER_NOTCH_HEIGHT});
+                draw_pos := world_to_screen_pos(state, entity_pos);
+                notch_top_left := world_to_screen_pos(state, entity_pos + {-TRIGGER_NOTCH_WIDTH * 0.5, TRIGGER_RADIUS + TRIGGER_NOTCH_HEIGHT});
                 
                 raylib.DrawRectangleV(notch_top_left, {TRIGGER_NOTCH_WIDTH, TRIGGER_NOTCH_HEIGHT + TRIGGER_RADIUS} * PIXEL_PER_WORLD_UNIT, color_dark); // Notch shape
                 raylib.DrawCircleV(draw_pos, TRIGGER_RADIUS * PIXEL_PER_WORLD_UNIT, color_dark); // Outline
@@ -228,18 +269,28 @@ draw_world :: proc(state: ^GameState) {
                 raylib.DrawCircleSector(draw_pos, (TRIGGER_RADIUS - 2.0 * OUTLINE_SIZE) * PIXEL_PER_WORLD_UNIT, -90, -400, 45, color_dark);
 
             }
-            case RectPlatform: {
-                rectangle_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-variant.size[0], variant.size[1]} * 0.5);
-                inset_size := variant.size - OUTLINE_SIZE * 2.0;
-                inset_top_left := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id) + {-inset_size[0], inset_size[1]} * 0.5);
+            case Shape: {
+                switch shape in variant.data {
+                    case Rectangle: {
+                        rectangle_top_left := world_to_screen_pos(state, entity_pos + {-shape.size[0], shape.size[1]} * 0.5);
+                        inset_size := shape.size - OUTLINE_SIZE * 2.0;
+                        inset_top_left := world_to_screen_pos(state, entity_pos + {-inset_size[0], inset_size[1]} * 0.5);
 
-                raylib.DrawRectangleV(rectangle_top_left, variant.size * PIXEL_PER_WORLD_UNIT, color_dark);
-                raylib.DrawRectangleV(inset_top_left, inset_size * PIXEL_PER_WORLD_UNIT, color_light);
+                        raylib.DrawRectangleV(rectangle_top_left, shape.size * PIXEL_PER_WORLD_UNIT, color_dark);
+                        raylib.DrawRectangleV(inset_top_left, inset_size * PIXEL_PER_WORLD_UNIT, color_light);
+                    }
+                    case Circle: {
+                        draw_pos := world_to_screen_pos(state, entity_pos);
+                        raylib.DrawCircleV(draw_pos, shape.radius * PIXEL_PER_WORLD_UNIT, color_dark);
+                        raylib.DrawCircleV(draw_pos, (shape.radius - OUTLINE_SIZE) * PIXEL_PER_WORLD_UNIT, color_light);
+                    }
+                }
+                
             }
         }
 
         if(state.debug_mode) {
-            // draw_pos := world_to_screen_pos(state, b2.Body_GetPosition(entity.body_id))
+            // draw_pos := world_to_screen_pos(state, entity_pos)
             // raylib.DrawCircleV(draw_pos, 10.0, raylib.PURPLE);
         }
     }
@@ -269,6 +320,7 @@ Timer :: struct {
 
 // An entity is anything in the world
 Entity :: struct {
+    // @TODO: Add a start_rotation field
     start_position: [2]f32, // This is the objects initial position, dont change this and expect the entity to move
     body_id: b2.BodyId,     // Reference to the box2d body
     shape_id: b2.ShapeId,   // Reference to the box2d shape
@@ -279,7 +331,7 @@ Entity :: struct {
         Player,
         Door,
         Trigger,
-        RectPlatform,
+        Shape,
     }
 };
 
@@ -295,14 +347,22 @@ set_active :: proc(entity: ^Entity, is_active: bool) {
     filter := b2.DefaultFilter();
 
     #partial switch variant in entity.data {
-        case RectPlatform: {
+        case Shape: {
             if entity.is_active {
                 filter.maskBits = ~u64(0);                                  // Collide with everything
                 filter.categoryBits = u64(Collision_Categories.Platforms);  // Make this a platform collider
                 b2.Shape_SetFilter(entity.shape_id, filter);
+
+                // @TODO: Check if this is currently intersecting a player
+                // if so kill the player
+
+                // for this intersection we can check against a sphere that is slightly smaller than the player, this way we afford them leeway
+                // we may also want to move this test to be a general check that is performed every frame, so the player can get crushed by stuff
+                
+                // b2.test
             }
             else {
-                // Inactive platforms do not interact with the player (maybe make it so they dont interact with anything)
+                // Inactive shapes do not interact with the player (maybe make it so they dont interact with anything)
                 filter.maskBits &~= u64(Collision_Categories.Player);       // Collide with everything but the player
                 filter.categoryBits = 0x1                                   // Put this in the default collider group
                 b2.Shape_SetFilter(entity.shape_id, filter);
@@ -338,6 +398,7 @@ Color :: enum {
     blue,
     yellow,
     purple,
+    orange,
 }
 
 COLOR_MAP_LIGHT := [Color]raylib.Color{
@@ -346,6 +407,7 @@ COLOR_MAP_LIGHT := [Color]raylib.Color{
     .blue = {207, 233, 255, 255},
     .yellow = {255, 250, 150, 255},
     .purple = {186, 123, 209, 255},
+    .orange = {255, 194, 133, 255},
 };
 
 COLOR_MAP_DARK := [Color]raylib.Color{
@@ -354,6 +416,7 @@ COLOR_MAP_DARK := [Color]raylib.Color{
     .blue = {116, 171, 219, 255},
     .yellow = {245, 237, 95, 255},
     .purple = {152, 60, 186, 255},
+    .orange = {245, 159, 73, 255},
 };
 
 Player :: struct {
@@ -368,6 +431,21 @@ Trigger :: struct {
     allotted_time: f32 // When we create a timer for this trigger, how much time should it have
 }
 
-RectPlatform :: struct {
-    size: [2]f32,
+Shape :: struct {
+    // @TODO: Dynamic shapes should be drawn with a different overlay texture
+    is_dynamic: bool, // Whether this should be treated as a dynamic moveable object with gravity etc
+    guide_points: [][2]f32, // A list of points this shape moves towards in order, when dynamic, the shape can rotate but not be pushed around
+
+    data: union {
+        Rectangle,
+        Circle
+    }
+}
+
+Rectangle :: struct {
+    size: [2]f32
+}
+
+Circle :: struct {
+    radius: f32
 }

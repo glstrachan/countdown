@@ -17,9 +17,12 @@ Levels requirements can become more complex, for instance you may need to press 
 We can target one screen resolution to keep things simple.
 
 TODO:
-Get death boundary to work
-Get doors working
-Get level loading and completion system to work
+Make it so that when an inactive platform respawns where the player is, the player gets killed
+Add moving platforms
+Add dynamic physics objects
+L4: Disable an obstacle
+L5: Collect timers in the correct order
+L6: 
 
 Later:
 Get foreground and background system working
